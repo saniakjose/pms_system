@@ -1,0 +1,88 @@
+-- Drop tables if they exist to start fresh
+DROP TABLE IF EXISTS feedback, tasks, goals, users CASCADE;
+
+-- Create the Users table to store both managers and employees
+CREATE TABLE users (
+    user_id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(100) UNIQUE NOT NULL,
+    role VARCHAR(20) NOT NULL CHECK (role IN ('Manager', 'Employee')),
+    manager_id INT REFERENCES users(user_id) -- Self-referencing for the manager-employee relationship
+);
+
+-- Create the Goals table
+CREATE TABLE goals (
+    goal_id SERIAL PRIMARY KEY,
+    employee_id INT NOT NULL REFERENCES users(user_id),
+    created_by INT NOT NULL REFERENCES users(user_id), -- Manager who set the goal
+    description TEXT NOT NULL,
+    due_date DATE NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'Draft' CHECK (status IN ('Draft', 'In Progress', 'Completed', 'Cancelled')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create the Tasks table, linked to goals
+CREATE TABLE tasks (
+    task_id SERIAL PRIMARY KEY,
+    goal_id INT NOT NULL REFERENCES goals(goal_id) ON DELETE CASCADE,
+    description TEXT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'Pending Approval' CHECK (status IN ('Pending Approval', 'Approved', 'In Progress', 'Completed')),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Create the Feedback table
+CREATE TABLE feedback (
+    feedback_id SERIAL PRIMARY KEY,
+    goal_id INT NOT NULL REFERENCES goals(goal_id) ON DELETE CASCADE,
+    manager_id INT NOT NULL REFERENCES users(user_id),
+    feedback_text TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- TRIGGER for automated feedback
+-- 1. Create a function that will be called by the trigger
+CREATE OR REPLACE FUNCTION add_completion_feedback()
+RETURNS TRIGGER AS $$
+BEGIN
+    -- Check if the goal status is updated to 'Completed'
+    IF NEW.status = 'Completed' AND OLD.status != 'Completed' THEN
+        INSERT INTO feedback (goal_id, manager_id, feedback_text, created_at)
+        VALUES (NEW.goal_id, NEW.created_by, 'Great job on completing this goal!', CURRENT_TIMESTAMP);
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 2. Create the trigger that fires AFTER an UPDATE on the goals table
+CREATE TRIGGER goal_completed_trigger
+AFTER UPDATE ON goals
+FOR EACH ROW
+EXECUTE FUNCTION add_completion_feedback();
+
+
+-- Insert some sample data to get started
+-- Managers
+INSERT INTO users (name, email, role) VALUES
+('Saanvi Gupta', 'saanvi.g@startup.com', 'Manager'),
+('Rohan Mehra', 'rohan.m@startup.com', 'Manager');
+
+-- Employees
+INSERT INTO users (name, email, role, manager_id) VALUES
+('Aarav Sharma', 'aarav.s@startup.com', 'Employee', 1),
+('Diya Patel', 'diya.p@startup.com', 'Employee', 1),
+('Vihaan Reddy', 'vihaan.r@startup.com', 'Employee', 2);
+
+-- Sample Goals
+INSERT INTO goals (employee_id, created_by, description, due_date, status) VALUES
+(3, 1, 'Develop Q4 sales projection model.', '2025-12-15', 'In Progress'),
+(3, 1, 'Onboard two new junior analysts.', '2025-11-30', 'Completed'),
+(4, 1, 'Finalize the marketing campaign brief for Project Alpha.', '2025-12-20', 'Draft'),
+(5, 2, 'Deploy the new user authentication microservice.', '2026-01-10', 'In Progress');
+
+-- Sample Tasks
+INSERT INTO tasks (goal_id, description, status) VALUES
+(1, 'Gather historical sales data from all regions.', 'Completed'),
+(1, 'Build initial regression model.', 'Approved'),
+(2, 'Prepare onboarding documentation.', 'Completed'),
+(4, 'Deploy staging environment for the service.', 'Pending Approval');
