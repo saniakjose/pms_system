@@ -1,0 +1,183 @@
+import streamlit as st
+import backend as be
+from datetime import datetime
+import plotly.express as px
+
+st.set_page_config(page_title="Performance Management System", layout="wide")
+
+# --- UI Functions ---
+
+def show_goals_and_details(goals, user_role, manager_id=None):
+    """Displays goals and an expander for details like tasks and feedback."""
+    if not goals:
+        st.info("No goals found.")
+        return
+
+    for goal in goals:
+        goal_id, description, due_date, status = goal
+        
+        color = {
+            'Completed': 'green',
+            'In Progress': 'orange',
+            'Draft': 'blue',
+            'Cancelled': 'red'
+        }.get(status, 'gray')
+
+        st.markdown(f"**Goal:** {description} (Due: {due_date.strftime('%Y-%m-%d')}) - <span style='color:{color};'>{status}</span>", unsafe_allow_html=True)
+        
+        with st.expander("View Details & Actions"):
+            tasks = be.get_tasks_for_goal(goal_id)
+            feedback = be.get_feedback_for_goal(goal_id)
+            
+            # --- Tasks Section ---
+            st.subheader("Tasks")
+            if tasks:
+                for task in tasks:
+                    task_id, task_desc, task_status = task
+                    col1, col2 = st.columns([4, 1])
+                    col1.write(f"- {task_desc} `({task_status})`")
+                    if user_role == 'Manager' and task_status == 'Pending Approval':
+                        if col2.button("Approve", key=f"approve_{task_id}"):
+                            be.approve_task(task_id)
+                            st.success(f"Task '{task_desc}' approved!")
+                            st.rerun()
+            else:
+                st.write("No tasks logged for this goal yet.")
+
+            if user_role == 'Employee':
+                with st.form(key=f"add_task_{goal_id}", clear_on_submit=True):
+                    new_task_desc = st.text_input("Log a new task for this goal:")
+                    submit_task = st.form_submit_button("Add Task")
+                    if submit_task and new_task_desc:
+                        be.create_task(goal_id, new_task_desc)
+                        st.success("Task added and is pending manager approval.")
+                        st.rerun()
+
+            # --- Feedback Section ---
+            st.subheader("Feedback History")
+            if feedback:
+                for fb in feedback:
+                    st.info(f"**From {fb[1]} on {fb[2].strftime('%Y-%m-%d')}:**\n\n{fb[0]}")
+            else:
+                st.write("No feedback provided for this goal yet.")
+            
+            if user_role == 'Manager':
+                with st.form(key=f"add_feedback_{goal_id}", clear_on_submit=True):
+                    feedback_text = st.text_area("Provide new feedback:")
+                    submit_feedback = st.form_submit_button("Submit Feedback")
+                    if submit_feedback and feedback_text:
+                        be.create_feedback(goal_id, manager_id, feedback_text)
+                        st.success("Feedback submitted.")
+                        st.rerun()
+
+            # --- Manager Actions ---
+            if user_role == 'Manager':
+                st.subheader("Manager Actions")
+                goal_statuses = ['Draft', 'In Progress', 'Completed', 'Cancelled']
+                current_status_index = goal_statuses.index(status) if status in goal_statuses else 0
+                new_status = st.selectbox("Update Goal Status", options=goal_statuses, index=current_status_index, key=f"status_{goal_id}")
+                if st.button("Save Status", key=f"save_{goal_id}"):
+                    be.update_goal_status(goal_id, new_status)
+                    st.success("Goal status updated!")
+                    st.rerun()
+        st.divider()
+
+def analytics_dashboard():
+    """Displays the business insights dashboard."""
+    st.title("📊 Analytics Dashboard")
+    data = be.get_analytics_data()
+
+    # --- Key Metrics ---
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Total Active Goals", data['total_goals'])
+    col2.metric("Total Employees Tracked", data['total_employees'])
+    col3.metric("Avg. Completion Time (Days)", data['avg_completion_days'])
+    
+    st.divider()
+    
+    # --- Charts ---
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.subheader("Goal Status Distribution")
+        fig_status = px.pie(
+            data['df_status'], 
+            names='Status', 
+            values='Count', 
+            title='Current Status of All Goals',
+            hole=0.3
+        )
+        st.plotly_chart(fig_status, use_container_width=True)
+        
+    with col2:
+        st.subheader("Top Performers")
+        fig_completed = px.bar(
+            data['df_completed'],
+            x='Employee',
+            y='Completed Goals',
+            title='Number of Completed Goals per Employee',
+            text_auto=True
+        )
+        st.plotly_chart(fig_completed, use_container_width=True)
+
+
+# --- Main App Logic ---
+st.sidebar.title("Performance Management System")
+
+# For simplicity, we use a dropdown for user selection.
+# In a real app, this would be a login page.
+all_users = be.get_all_users()
+user_options = {f"{user[1]} ({user[2]})": user[0] for user in all_users}
+selected_user_name = st.sidebar.selectbox("Select User", options=user_options.keys())
+selected_user_id = user_options[selected_user_name]
+
+# Find user details from the selected ID
+current_user = next((user for user in all_users if user[0] == selected_user_id), None)
+user_id, user_name, user_role, manager_id = current_user
+
+st.header(f"Welcome, {user_name}!")
+
+# --- Sidebar Navigation ---
+page = st.sidebar.radio("Navigation", ["My Goals", "My Team", "Analytics Dashboard"])
+
+if page == "My Goals":
+    st.subheader("My Performance Goals")
+    my_goals = be.get_goals_for_employee(user_id)
+    show_goals_and_details(my_goals, user_role, manager_id)
+
+elif page == "My Team":
+    if user_role == 'Manager':
+        st.subheader("My Team's Performance")
+        team_members = be.get_team_members(user_id)
+        if team_members:
+            selected_employee_id = st.selectbox(
+                "Select a Team Member", 
+                options=[tm[0] for tm in team_members], 
+                format_func=lambda x: next((tm[1] for tm in team_members if tm[0] == x), 'Unknown')
+            )
+            
+            st.markdown(f"### Goals for {next(tm[1] for tm in team_members if tm[0] == selected_employee_id)}")
+            
+            # Create a new goal for the selected employee
+            with st.form("new_goal_form", clear_on_submit=True):
+                st.write("**Set a New Goal**")
+                goal_desc = st.text_area("Goal Description")
+                goal_due_date = st.date_input("Due Date", min_value=datetime.today())
+                submit_goal = st.form_submit_button("Create Goal")
+                
+                if submit_goal and goal_desc:
+                    be.create_goal(selected_employee_id, user_id, goal_desc, goal_due_date)
+                    st.success("New goal has been created and set to 'Draft' status.")
+            
+            st.divider()
+            
+            # Display existing goals for the employee
+            employee_goals = be.get_goals_for_employee(selected_employee_id)
+            show_goals_and_details(employee_goals, user_role, user_id)
+        else:
+            st.info("You do not have any team members assigned to you.")
+    else:
+        st.warning("This section is only available for managers.")
+
+elif page == "Analytics Dashboard":
+    analytics_dashboard()
