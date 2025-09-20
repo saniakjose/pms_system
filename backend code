@@ -1,0 +1,166 @@
+import psycopg2
+import os
+import pandas as pd
+
+# --- Database Connection ---
+def get_db_connection():
+    """Establishes a connection to the PostgreSQL database."""
+    try:
+        conn = psycopg2.connect(
+            dbname=os.environ.get("DB_NAME", "pms_system"),
+            user=os.environ.get("DB_USER", "postgres"),
+            password=os.environ.get("DB_PASSWORD", "Telenia333@"), # IMPORTANT: Change this
+            host=os.environ.get("DB_HOST", "localhost")
+        )
+        return conn
+    except psycopg2.OperationalError as e:
+        print(f"Error connecting to database: {e}")
+        return None
+
+# --- CRUD Functions for Users ---
+def get_all_users():
+    """Reads all users from the database."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT user_id, name, role, manager_id FROM users ORDER BY name;")
+        users = cur.fetchall()
+    conn.close()
+    return users
+
+def get_team_members(manager_id):
+    """Reads all employees for a given manager."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT user_id, name FROM users WHERE manager_id = %s ORDER BY name;", (manager_id,))
+        team = cur.fetchall()
+    conn.close()
+    return team
+
+# --- CRUD Functions for Goals ---
+def create_goal(employee_id, manager_id, description, due_date):
+    """Creates a new goal for an employee."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO goals (employee_id, created_by, description, due_date, status) VALUES (%s, %s, %s, %s, 'Draft');",
+            (employee_id, manager_id, description, due_date)
+        )
+        conn.commit()
+    conn.close()
+
+def get_goals_for_employee(employee_id):
+    """Reads all goals for a specific employee."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT goal_id, description, due_date, status FROM goals WHERE employee_id = %s ORDER BY due_date DESC;", (employee_id,))
+        goals = cur.fetchall()
+    conn.close()
+    return goals
+
+def update_goal_status(goal_id, status):
+    """Updates the status of a specific goal."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE goals SET status = %s, updated_at = CURRENT_TIMESTAMP WHERE goal_id = %s;",
+            (status, goal_id)
+        )
+        conn.commit()
+    conn.close()
+
+# --- CRUD Functions for Tasks ---
+def create_task(goal_id, description):
+    """Creates a new task for a goal."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO tasks (goal_id, description, status) VALUES (%s, %s, 'Pending Approval');",
+            (goal_id, description)
+        )
+        conn.commit()
+    conn.close()
+
+def get_tasks_for_goal(goal_id):
+    """Reads all tasks for a specific goal."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT task_id, description, status FROM tasks WHERE goal_id = %s ORDER BY created_at;", (goal_id,))
+        tasks = cur.fetchall()
+    conn.close()
+    return tasks
+
+def approve_task(task_id):
+    """Updates a task's status to 'Approved'."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE tasks SET status = 'Approved' WHERE task_id = %s;", (task_id,))
+        conn.commit()
+    conn.close()
+
+
+# --- CRUD Functions for Feedback ---
+def create_feedback(goal_id, manager_id, feedback_text):
+    """Creates new feedback for a goal."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO feedback (goal_id, manager_id, feedback_text) VALUES (%s, %s, %s);",
+            (goal_id, manager_id, feedback_text)
+        )
+        conn.commit()
+    conn.close()
+
+def get_feedback_for_goal(goal_id):
+    """Reads all feedback for a specific goal."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT f.feedback_text, u.name, f.created_at FROM feedback f JOIN users u ON f.manager_id = u.user_id WHERE f.goal_id = %s ORDER BY f.created_at DESC;", (goal_id,))
+        feedback = cur.fetchall()
+    conn.close()
+    return feedback
+
+
+# --- Business Insights / Analytics Functions ---
+def get_analytics_data():
+    """Gathers data for the analytics dashboard."""
+    conn = get_db_connection()
+    with conn.cursor() as cur:
+        # COUNT of goals by status
+        cur.execute("SELECT status, COUNT(*) FROM goals GROUP BY status;")
+        goals_by_status = cur.fetchall()
+
+        # COUNT of completed goals per employee
+        cur.execute("""
+            SELECT u.name, COUNT(g.goal_id)
+            FROM users u
+            JOIN goals g ON u.user_id = g.employee_id
+            WHERE g.status = 'Completed' AND u.role = 'Employee'
+            GROUP BY u.name
+            ORDER BY COUNT(g.goal_id) DESC;
+        """)
+        completed_per_employee = cur.fetchall()
+
+        # Total number of goals and employees (SUM is not very meaningful here, using COUNT)
+        cur.execute("SELECT COUNT(*) FROM goals;")
+        total_goals = cur.fetchone()[0]
+
+        cur.execute("SELECT COUNT(*) FROM users WHERE role = 'Employee';")
+        total_employees = cur.fetchone()[0]
+        
+        # AVG completion time (for illustration - this is a more complex query)
+        # For simplicity, we'll just show the concept
+        avg_days_to_complete = 15 # Placeholder
+        
+    conn.close()
+    
+    # Convert to DataFrames for easier plotting in the frontend
+    df_status = pd.DataFrame(goals_by_status, columns=['Status', 'Count'])
+    df_completed = pd.DataFrame(completed_per_employee, columns=['Employee', 'Completed Goals'])
+    
+    return {
+        "total_goals": total_goals,
+        "total_employees": total_employees,
+        "avg_completion_days": avg_days_to_complete,
+        "df_status": df_status,
+        "df_completed": df_completed
+    }
